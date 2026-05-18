@@ -73,11 +73,9 @@ def _fetch(url: str, retries: int = 3) -> str:
 
 def _scrape_trending_page(language: str = "", since: str = "weekly") -> list[dict]:
     """
-    Scrape github.com/trending as a fallback data source.
-    Returns a list of dicts with keys: name, description, stars_today, stars_total, url.
-
-    NOTE: The scraping uses simple regex since we can't depend on BeautifulSoup.
-    This is brittle — the primary source is the GitHub Search API.
+    Scrape github.com/trending as the PRIMARY data source.
+    Returns a list of dicts with keys: name, description, stars_gained, stars_total, url, language.
+    Sorted by stars_gained descending.
     """
     url = "https://github.com/trending"
     if language:
@@ -90,7 +88,6 @@ def _scrape_trending_page(language: str = "", since: str = "weekly") -> list[dic
     repos = []
 
     # Each repo article looks like: <article class="Box-row">...content...</article>
-    # We'll split on article tags and parse each block.
     articles = re.split(r'<article\s+class="Box-row"[^>]*>', html_text, flags=re.IGNORECASE)
 
     for article_html in articles[1:]:  # skip everything before first article
@@ -129,9 +126,9 @@ def _scrape_trending_page(language: str = "", since: str = "weekly") -> list[dic
             block, re.IGNORECASE
         )
         if m:
-            repo["stars_today"] = int(m.group(1).replace(",", ""))
+            repo["stars_gained"] = int(m.group(1).replace(",", ""))
         else:
-            repo["stars_today"] = 0
+            repo["stars_gained"] = 0
 
         # --- total stars ---
         m = re.search(
@@ -145,9 +142,21 @@ def _scrape_trending_page(language: str = "", since: str = "weekly") -> list[dic
         else:
             repo["stars_total"] = 0
 
+        # --- language ---
+        m = re.search(
+            r'<span\s+itemprop="programmingLanguage"[^>]*>([^<]+)</span>',
+            block, re.IGNORECASE
+        )
+        if m:
+            repo["language"] = m.group(1).strip()
+        else:
+            repo["language"] = ""
+
         repo["url"] = f"https://github.com/{repo['name']}"
         repos.append(repo)
 
+    # Sort by stars_gained descending
+    repos.sort(key=lambda r: r.get("stars_gained", 0), reverse=True)
     return repos
 
 
@@ -188,42 +197,33 @@ def _search_api_repos(since_days: int = 7, top_n: int = 10) -> list[dict]:
 
 def _hybrid_top_repos(top_n: int = 10) -> list[dict]:
     """
-    Primary: use GitHub Search API to find repos with most stars created recently.
-    This gives us repos gaining traction.
+    PRIMARY: scrape github.com/trending?since=weekly for repos with star counts.
+    These include old projects going viral — not just new repos.
 
-    If the API call fails (rate limiting, etc.), fall back to scraping the
-    github.com/trending page.
+    FALLBACK: GitHub Search API (repos created in the last 7 days).
     """
     try:
-        repos = _search_api_repos(since_days=7, top_n=top_n * 2)
-        # If we got enough results, augment stars_gained
+        repos = _scrape_trending_page(since="weekly")
+        # Filter out repos with 0 stars gained (parse failed)
+        repos = [r for r in repos if r.get("stars_gained", 0) > 0]
+        repos.sort(key=lambda r: r.get("stars_gained", 0), reverse=True)
         if repos:
-            # GitHub API doesn't give "stars this week" directly,
-            # but we can roughly measure by sorting by creation date recency
-            # and using stars count as proxy.
-            # We'll fetch trending page stars-today numbers for the same repos
-            # as an approximation.
-            try:
-                trending = _scrape_trending_page(since="weekly")
-                trending_map = {r["name"]: r.get("stars_today", 0) for r in trending}
-                for r in repos:
-                    r["stars_gained"] = trending_map.get(r["name"], None)
-            except Exception:
-                # non-fatal
-                pass
-            repos = repos[:top_n]
-            return repos
+            print(f"[INFO] Got {len(repos)} repos from GitHub Trending page.",
+                  file=sys.stderr)
+            return repos[:top_n]
     except Exception as exc:
-        print(f"[WARN] GitHub Search API failed: {exc}. "
-              f"Falling back to trending page scrape…", file=sys.stderr)
+        print(f"[WARN] GitHub Trending page scrape failed: {exc}. "
+              f"Falling back to Search API…", file=sys.stderr)
 
-    # Fallback: scrape trending page
-    trending = _scrape_trending_page(since="weekly")
-    # Sort by stars_today descending
-    trending.sort(key=lambda r: r.get("stars_today", 0), reverse=True)
-    for r in trending:
-        r.setdefault("stars_gained", r.get("stars_today", None))
-    return trending[:top_n]
+    # Fallback: Search API for repos created this week
+    try:
+        repos = _search_api_repos(since_days=7, top_n=top_n)
+        if repos:
+            return repos[:top_n]
+    except Exception as exc:
+        print(f"[ERROR] All data sources failed: {exc}", file=sys.stderr)
+
+    return []
 
 
 # ── HTML Email Template ────────────────────────────────────────────────────
@@ -314,7 +314,7 @@ def _build_html(repos: list[dict], top_n: int) -> str:
           </tr>
         </table>
         <p style="color:#8b949e;font-size:15px;margin:8px 0 0;">
-          本周 Star 增长最快的 Top {top_n} 开源项目
+          本周 Star 增长最快的 Top {top_n} 开源项目（数据来源：GitHub Trending）
         </p>
       </td>
     </tr>
