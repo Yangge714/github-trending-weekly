@@ -1,9 +1,9 @@
-name: GitHub Trending Weekly
+name: GitHub Trending Monthly
 
 on:
   schedule:
-    # Every Monday at 7:00 UTC (15:00 CST/GMT+8) — adjust as needed
-    - cron: '0 7 * * 1'
+    # 1st of every month at 7:00 UTC (15:00 CST/GMT+8)
+    - cron: '0 7 1 * *'
   workflow_dispatch:  # allow manual trigger
 
 jobs:
@@ -19,7 +19,7 @@ jobs:
           GMAIL_USER: ${{ secrets.GMAIL_USER }}
           GMAIL_APP_PASS: ${{ secrets.GMAIL_APP_PASS }}
           RECIPIENT: ${{ secrets.RECIPIENT }}
-          TOP_N: "10"
+          TOP_N: "15"
         run: python send_trending.py
 
       - name: On failure — log debug info

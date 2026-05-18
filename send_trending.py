@@ -203,7 +203,7 @@ def _hybrid_top_repos(top_n: int = 10) -> list[dict]:
     FALLBACK: GitHub Search API (repos created in the last 7 days).
     """
     try:
-        repos = _scrape_trending_page(since="weekly")
+        repos = _scrape_trending_page(since="monthly")
         # Filter out repos with 0 stars gained (parse failed)
         repos = [r for r in repos if r.get("stars_gained", 0) > 0]
         repos.sort(key=lambda r: r.get("stars_gained", 0), reverse=True)
